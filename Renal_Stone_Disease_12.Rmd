@@ -1,0 +1,791 @@
+---
+title: "Renal-Stone-Disease-Analysis"
+format: html
+editor: visual
+author: "Sana Dheini"
+date: "2026-11-04"
+---
+
+#Outline
+
+Introduction and aim
+Data description
+Exploratory analysis
+Encoding categorical variables
+Models, importance, comparison
+Statistical Inferance (Fisher)
+Biological discussion
+References
+
+
+#Introduction
+
+Kidney stone disease, also known as nephrolithiasis or urolithiasis, is a disorder in which urinary solutes precipitate to form aggregates of crystalline material in the urinary space.
+The aim of the study was to derive a community-level renal stone risk class, that can be assigned to people in the general population from measurements collected in primary care (blood biochemistry, lifestyle questionnaire and genotype). The risk class itself was assigned by clinicians from adjudicated stone events over ten years of follow up.
+
+The aim of this R based analysis is to determine  whether those measurements  can be used to predict the ten-year renal stone risk classes (low, moderate or high) assigned to each participant, and to identify which of these variables contribute most significantly to the predictive performance.                                        
+
+The most important predictors were then selected, and a model using only these predictors was compared with the full model to assess whether they predict the classes as well. Statistical tests were also used to examine the association of the most important predictors with the risk class.
+
+
+
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE
+)
+```
+
+
+
+```{r load-libraries}
+
+library(readr)        # reading in your TSV
+library(dplyr)        # data wrangling (select, filter, etc.)
+library(ggplot2)       # plotting distributions
+library(GGally)
+library(tidyverse)
+library(tidymodels)
+library(cowplot)
+library(vip)
+
+
+```
+
+
+
+```{r}
+
+data <- read_tsv(
+  "~/Sana_Dheini_BigData_Report/ten_year_renal_stone_risk_in_a_regional_preventive_urology_cohort.tsv",  show_col_types = FALSE
+)
+```
+
+
+```{r}
+data
+```
+
+As there's a labelled categorical outcome variable ( renal_calculi_risk), a supervised approach makes sense here to answer weather the measurements included in the study can be used to assign them to the correct renal stone risk class (low, moderate or high)
+
+
+#EDA: Exploratory Data Analysis
+
+
+
+##Variable selection: using ggpairs to identify strongly correlated variables if present.
+
+```{r}
+
+
+
+ggpairs(data, columns = 1:7)
+ggpairs(data, columns = 8:13)
+ggpairs(data, columns = 14:20)
+ggpairs(data, columns = 21:18)
+ggpairs(data, columns = 19:26)
+ggpairs(data, columns = 27:31)
+
+
+
+```
+
+
+There no perfect correlations between the continous variables, so there is no need to remove any of them.
+
+Then I generated a scatter plot where I used the outcome variable from the axes and mapped to color,to check whether the predictors are distributed differently depending on the outcome class.
+
+
+```{r}
+
+
+ggpairs(data, columns = 1:7, aes(colour = renal_calculi_risk))
+ggpairs(data, columns = 8:13, aes(colour = renal_calculi_risk))
+ggpairs(data, columns = 14:20, aes(colour = renal_calculi_risk))
+ggpairs(data, columns = 21:18, aes(colour = renal_calculi_risk))
+ggpairs(data, columns = 19:26, aes(colour = renal_calculi_risk))
+ggpairs(data, columns = 27:31, aes(colour = renal_calculi_risk))
+
+```
+The figure shows that calcium and nitrogen levels reaches the highest peek in people classified with high renal stone risk, while for RCC and tridlycerides people with low risk have the highest levels of them. Besides there is a gender that is dominated by people having high risk while the other gender is dominated by people having moderate risk. This might suggest that they are important variables for predicting the classes.
+Further Analysis is needed to confirm this.
+
+
+#Encoding Categorical Variables
+
+
+I in-coded genotypes as allele dosage (0/1/2 copies of the allele, for exapmle: G/G→0, G/A→1, A/A→2), exercise_level as an ordinal scale (low→0, moderate→1, high→2), because it have a order.Diet and family_history have no such order, so I used `step_dummy(diet)` to dummy encode it into separate 0/1 indicator columns within the recipe.
+
+On NCBI dbSNP the reference allele for:
+
+rs1800795 is C  so I assigned (CC) to zero, heterozygous to 1 while alternative (GG) with 2
+rs1800629 is G  so I assigned (GG) to zero, heterozygous to 1 while alternative (AA) with 2
+rs854560 is A so I assigned (AA) to zero, heterozygous to 1 while alternative (TT) with 2
+rs7412 is C so I assigned (CC) to zero, heterozygous to 1 while alternative (TT) with 2
+rs1045642 is A so I assigned (AA) to zero, heterozygous to 1 while alternative (GG) with 2
+rs1800012 is C so I assigned (CC) to zero, hheterozygous to 1 while alternative (AA) with 2
+rs1801133 is G  so I assigned (GG) to zero, heterozygous to 1 while alternative (AA) with 2
+
+```{r}
+analysis_data = data %>% 
+  mutate(
+    rs1800012 = case_when(
+      rs1800012 == "C/C" ~ 0,
+      rs1800012 == "C/A" ~ 1,
+      rs1800012 == "A/A" ~ 2,
+      TRUE ~ NA
+    ),
+    rs1800795 = case_when(
+      rs1800795 == "C/C" ~ 0,
+      rs1800795 == "C/G" ~ 1,
+      rs1800795 == "G/G" ~ 2,
+      TRUE ~ NA
+    ),
+    rs1800629 = case_when(
+      rs1800629 == "G/G" ~ 0,
+      rs1800629 == "G/A" ~ 1,
+      rs1800629 == "A/A" ~ 2,
+      TRUE ~ NA
+    ),
+    rs1045642 = case_when(
+      rs1045642 == "A/A" ~ 0,
+      rs1045642 == "A/G" ~ 1,
+      rs1045642 == "G/G" ~ 2,
+      TRUE ~ NA
+    ),
+    rs1801133 = case_when(
+      rs1801133 == "G/G" ~ 0,
+      rs1801133 == "G/A" ~ 1,
+      rs1801133 == "A/A" ~ 2,
+      TRUE ~ NA
+    ),
+    rs854560 = case_when(
+      rs854560 == "A/A" ~ 0,
+      rs854560 == "A/T" ~ 1,
+      rs854560 == "T/T" ~ 2,
+      TRUE ~ NA
+    ),
+    rs7412 = case_when(
+      rs7412 == "C/C" ~ 0,
+      rs7412 == "C/T" ~ 1,
+      rs7412 == "T/T" ~ 2,
+      TRUE ~ NA
+    ),
+    exercise_level = case_when(
+      exercise_level == "low" ~ 0,
+      exercise_level == "moderate" ~ 1,
+      exercise_level == "high" ~ 2,
+      TRUE ~ NA
+    )
+  )
+```
+ 
+
+
+
+
+# Claasification Models
+
+
+I decided to use classificaiton models because they can predict the categorical outcome.
+
+The categorical outcome consists of 3 categories(low, moderate, and high), so multinomial logistic regression is suitable to predict the renal calculi risk. 
+
+
+##Data Spending: Spliting Data
+
+```{r}
+
+set.seed(234)
+risk_data_split = initial_split(analysis_data %>% 
+                                  mutate(renal_calculi_risk = factor(renal_calculi_risk, levels = c("high","moderate", "low"))))
+risk_data_training = training(risk_data_split)
+risk_data_testing = testing(risk_data_split)
+```
+
+
+
+# Multinomial Logestic Regression
+
+Multinomial logistic regression statistically models the probabilities of at least three categorical outcomes. 
+
+The outcome (renal_calculi_risk) has three categories and the study has several predictors, which is the situation multinomial logistic regression is designed for. The model was fitted on a training set and used to predict the risk class of participants, and its performance was evaluated with accuracy, kappa and a confusion matrix.
+
+
+
+I built a linear model for classification using multinomial logistic regression
+
+```{r}
+multinomreg_model <- multinom_reg() %>% 
+  set_mode("classification") %>% 
+  set_engine("nnet")
+```
+
+I created a recipe by using all predictors, normalizing the continuous one and encoding the categorical ones as numbers.
+
+```{r}
+logreg_recipe <- recipe( renal_calculi_risk ~ .,
+                        data = risk_data_training) %>% 
+  step_dummy(diet) %>% 
+  step_dummy(family_history) %>% 
+  step_dummy(gender) %>%
+  step_normalize(all_numeric_predictors()) %>% 
+  step_zv()
+
+  
+  
+```
+
+
+
+```{r}
+
+#assemble the workflow
+
+logreg_wf <- workflow() %>% 
+  add_recipe(logreg_recipe) %>% 
+  add_model(multinomreg_model)
+```
+
+```{r}
+# fit work flow 
+
+logreg_wf_fit <- fit(
+  logreg_wf,
+  risk_data_training
+)
+```
+
+
+```{r}
+# I bind the predicted values to the original values of the testing dataset, to inspect the predictions:
+
+logreg_wf_prediction <-
+  bind_cols(
+    risk_data_testing,
+    logreg_wf_fit %>% 
+      predict(risk_data_testing),
+    logreg_wf_fit %>% 
+      predict(risk_data_testing, type = "prob")
+  )
+```
+
+```{r}
+
+#inspect the basic metrics:
+
+logreg_wf_prediction %>% metrics(truth = renal_calculi_risk, estimate = .pred_class)
+```
+
+The multinomial logistic regression model achieved an accuracy of 84%, indicating it correctly predicts renal calculi risk status for the majority of cases. The Cohen’s kappa value of 0.67 demonstrates an agreement between the predicted and observed risk outcomes, accounting for chance. These results suggest
+that the predictors are informative about renal calculi risk and that the model provides reliable predictions beyond random chance.
+
+
+
+```{r}
+
+logreg_wf_prediction %>% 
+   conf_mat(truth = renal_calculi_risk, estimate = .pred_class)
+```
+The multinomial logistic regression model succeeded in predicting all tested people belonging ro high risk class, and failed in predicting 1 of the people belongong to the moderate class and assigned him/her to the high risk class, but it failed in predicting any of the 3 people belonging to low risk class.
+
+```{r}
+precision(logreg_wf_prediction, truth = renal_calculi_risk, estimate = .pred_class)
+recall(logreg_wf_prediction, truth = renal_calculi_risk, estimate = .pred_class)
+spec(logreg_wf_prediction, truth = renal_calculi_risk, estimate = .pred_class)
+
+f_meas(logreg_wf_prediction, truth = renal_calculi_risk, estimate = .pred_class)
+```
+Percision answers: for all people predicted to be in a class, how many of them really belongs to this specific class? 
+As it's value is 0.84, then out ut of all individuals predicted to belong to a particular class, 84% actually belonged to that class, while the remaing were incorrectly classified. 
+The low class is excluded from this average, because the model never predicted it, so its precision is undefined.
+
+Wile Recall asks: Of all individuals who actually belong to a specific class, how many did the model correctly identify?
+Then the model successfully identified 61 % of all individuals who actually belonged to the specific class.
+
+The remaining  were incorrectly classified as belonging to another class.
+
+The low class is included here and none of its individuals were identified, which lowers the recall average.
+
+Specificity is 0.88 meaning that the model correctly identified approximately 88.15% of observations that did not belong to each respective category, on average.
+
+The F1 score is theharmonic mean of precision and recall. Its value is 0.88 but it is calculated only for the high and moderate classes because the model never predicted the low class, so precision and F1 are undefined for it. The score therefore reflects good performance on the high and moderate classes and does not capture the failure to identify low-risk individuals
+
+
+`
+```{r}
+# objects needed by plot_grid
+# Confusion matrix (multinomial, all predictors)
+logreg_conf_mat <- logreg_wf_prediction %>% 
+  conf_mat(truth = renal_calculi_risk, estimate = .pred_class) %>% 
+  autoplot(type = "heatmap")
+
+# ROC Curve (multinomial, all predictors)
+logreg_roc <- logreg_wf_prediction %>% 
+  roc_curve(renal_calculi_risk, .pred_high, .pred_moderate, .pred_low) %>% 
+  autoplot()
+```
+
+
+#Random Forrest 
+
+Random Forest is an ensemble method that uses many decision trees to make better predictions. Each tree looks at different random parts of the data and their results are combined by voting for classification or averaging for regression which makes it as ensemble learning technique. Meaning that a random forest model is made up of a large number of small decision trees, which each produce their own predictions. The random forest model combines the predictions to produce a more accurate prediction.
+
+I decided to add random forest to compare it's  predictions with those of the multinomial logistic regression and to use variable importanc to rank the predictors.
+
+I chose classification mode to use it as an ensemble classifier.
+
+
+```{r}
+# Defining the model
+
+rf_model <- rand_forest(
+  trees = tune(),
+  mtry = tune(),
+  min_n = tune()
+) %>% 
+  set_mode("classification") %>% 
+  set_engine("ranger")
+```
+
+```{r}
+# Set up the tuning grid
+rf_tuning_grid <- grid_regular(
+  trees(),
+  mtry(range = c(5L,8L)),
+  min_n(),
+  levels = 3)
+```
+
+```{r}
+# Generate data folds for cross-validation
+set.seed(324)
+risk_data_folds <- vfold_cv(risk_data_training)
+```
+
+```{r}
+# Extract the predictors for building a formula
+predictors <- names(analysis_data)[!(names(analysis_data) %in% c("renal_calculi_risk"))]
+
+```
+
+```{r}
+#Define the recipe
+rf_recipe <- recipe(
+  as.formula(
+    paste0("renal_calculi_risk ~ ", paste0(predictors, collapse = " + "))
+  ),
+  data = risk_data_training
+) %>% 
+  step_dummy(diet, family_history, gender) %>% 
+  step_normalize(all_predictors())
+```
+
+```{r}
+# Create the workflow
+rf_wf <- workflow() %>% 
+  add_model(rf_model) %>% 
+  add_recipe(rf_recipe)
+```
+
+
+I used hyperparameter tuning for the modelto identify the optimal hyperparameter values and to maximize the model's predictive performance.
+
+```{r}
+# Tune
+
+rf_tuning_results <- rf_wf %>% 
+  tune_grid(
+    resamples = risk_data_folds,
+    grid = rf_tuning_grid
+  )
+```
+
+
+```{r}
+# Extract best hyperparams based on the accuracy
+
+rf_tuning_best_params <- rf_tuning_results %>%
+  select_best(metric = "accuracy")
+
+rf_tuning_best_params
+```
+
+```{r}
+# Finalise the workflow 
+final_rf_wf <- rf_wf %>% 
+  finalize_workflow(rf_tuning_best_params)
+```
+
+```{r}
+   # Fit the workflow with the best hyperparameters
+final_rf_fit <- final_rf_wf %>% 
+  last_fit(risk_data_split)
+```
+
+```{r}
+# Accuracy and roc_auc
+final_rf_fit %>% 
+  collect_metrics()
+```
+
+```{r}
+final_rf_fit %>%
+  collect_predictions() %>% 
+  roc_curve(renal_calculi_risk, .pred_high, .pred_moderate, .pred_low) %>% 
+  autoplot()
+```
+ROC curve show that the model discriminated the moderate class best and the high class well  But the discrimination of the low class was poor.
+
+
+```{r}
+
+# Collect predictions for each train/test split of data
+final_rf_fit %>% 
+  collect_predictions()
+```
+
+
+
+
+```{r} 
+# Finalise the best model
+rf_tuning_best_model <- finalize_model(
+  rf_model, ## this is the model i initially created with tune placeholders
+  rf_tuning_best_params ## these are the best parameters identified in tuning
+)
+```
+
+
+```{r}
+# Create a variable importance plot for the random forest (classification), #displaying the top most important features
+#set.seed is used to obtain same result every time I run the code
+set.seed(324)
+rf_tuning_best_model %>%
+  set_engine("ranger", importance = "permutation") %>%
+  fit(
+    as.formula(
+      paste0("renal_calculi_risk ~ ", paste0(predictors, collapse = " + "))
+    ),
+    data = risk_data_testing
+  ) %>%
+  
+  vip(geom = "point")
+```
+
+The plot displays gender,  calcium, rs1800795, triglycerides, exercise_level and nitrogen as important fearures, where gender is ranked as the most important one.
+
+Nitrogen, calcium, triglycerides and gender are within the important variables as I suggested from analyzing the plots previously. 
+
+```{r}
+
+rf_conf_mat_table <- final_rf_fit %>% 
+  collect_predictions() %>% 
+  conf_mat(truth = renal_calculi_risk, estimate = .pred_class)
+
+rf_conf_mat_table
+```
+Random forrest model succeeded in predicting all tested people belonging ro high risk class, and failed in predicting 1 of the people belonging to the moderate class and assigned him/her to the high risk class, but it failed in predicting any of the 3 people belonging to low risk class.
+
+```{r}
+
+final_rf_fit %>% collect_predictions() %>% metrics(truth = renal_calculi_risk, estimate = .pred_class)
+
+```
+Random forest model achieved the same accuracy and kap at the mutinomial logestic regresion model.
+
+```{r}
+# Confusion matrix (random forest)
+rf_conf_mat <- final_rf_fit %>% 
+  collect_predictions() %>% 
+  conf_mat(truth = renal_calculi_risk, estimate = .pred_class) %>% 
+  autoplot(type = "heatmap")
+
+# ROC Curve (random forest)
+# the probability columns are in the same order as the factor levels (high, moderate, low)
+rf_roc <- final_rf_fit %>% 
+  collect_predictions() %>% 
+  roc_curve(renal_calculi_risk, .pred_high, .pred_moderate, .pred_low) %>% 
+  autoplot()
+```
+
+
+##MODELS COMPARISON :  Multinomial Logistic Regression VS Random Forrest
+
+```{r}
+
+
+# predictions of the random forest on the test set
+rf_prediction <- final_rf_fit %>% collect_predictions()
+
+# Evaluate the differences (metrics) between the models
+compare_metrics <- bind_rows(
+  bind_cols(
+    logreg_wf_prediction %>%
+      metrics(truth = renal_calculi_risk, estimate = .pred_class) %>%
+      select(.metric, .estimate),
+    model = "multinomial_logreg"
+  ),
+  bind_cols(
+    rf_prediction %>%
+      metrics(truth = renal_calculi_risk, estimate = .pred_class) %>%
+      select(.metric, .estimate),
+    model = "rf_class"
+  )
+) %>%
+  pivot_wider(
+    names_from = .metric,
+    values_from = .estimate
+  )
+
+
+# Compare confusion matrices
+plot_grid(logreg_conf_mat, rf_conf_mat,
+          labels = c('Multinomial Logistic Regression', 'Random Forest'),
+          label_size = 12, ncol = 2, align = 'v')
+
+# Compare ROC curves
+plot_grid(logreg_roc, rf_roc,
+          labels = c('Multinomial Logistic Regression', 'Random Forest'),
+          label_size = 12, ncol = 2, align = 'v')
+```
+Confusion matrices are displayed as heatmaps, where the shading intensity reflects the number of participants in each cell and the diagonal shows correctly classified participants.
+The multinomial logistic regression and the random forest differed only in how they misassigned the low-risk participants (high or moderate versus high only), while they both correctly predicted all the high risk individuals, and predicted 6 from 7 individuals with moderate risk.
+
+ROC curve show that bith models discriminated the moderate class best and the high class well but the discrimination of the low class was poor.
+
+
+# Multinomial logistic regression model using only the most important variables from the random forest
+
+I refitted multinomial logistic regression using only the most important variables from the random forest, to test whether a reduced set of predictors could classify the risk classes as well as the full model.
+
+```{r}
+# I defined the multinomial logistic regression model, using the nnet engine
+multinomreg_model <- multinom_reg() %>% 
+  set_mode("classification") %>% 
+  set_engine("nnet")
+
+# I created a recipe that predicts the risk class using only the most important variables from the random forest
+# I turned the categorical predictors (gender) into dummy variables
+# I normalised the numeric predictors because they are on very different scales
+
+
+multinomreg_recipe <- recipe(renal_calculi_risk ~ gender + calcium + rs1800795 + triglycerides + exercise_level + nitrogen, 
+                             data = risk_data_training) %>% 
+  step_dummy(gender) %>% 
+  step_normalize(all_numeric_predictors())
+  
+
+# I assembled the workflow by combining the recipe and the model
+multinomreg_wf <- workflow() %>% 
+  add_recipe(multinomreg_recipe) %>% 
+  add_model(multinomreg_model)
+
+# I fitted the workflow on the training data
+multinomreg_wf_fit <- fit(
+  multinomreg_wf,
+  risk_data_training
+)
+
+# I bound the predicted classes and the predicted probabilities to the testing data, to inspect the predictions
+multinomreg_wf_prediction <-
+  bind_cols(
+    risk_data_testing,
+    multinomreg_wf_fit %>% 
+      predict(risk_data_testing),
+    multinomreg_wf_fit %>% 
+      predict(risk_data_testing, type = "prob")
+  )
+# I built the confusion matrix, to compare the predicted risk class with the true risk class
+multinomreg_wf_prediction %>% 
+  conf_mat(truth = renal_calculi_risk, estimate = .pred_class)
+
+```
+
+```{r}
+#inspect the basic metrics:
+
+multinomreg_wf_prediction %>% metrics(truth = renal_calculi_risk, estimate = .pred_class)
+
+```
+
+This  reduced set of predictors succeeded in classifying the risk classes as well as the full model, suggesting there importance in making the prediction.
+
+```{r}
+# Confusion matrix (multinomial, selected predictors)
+multinomreg_conf_mat <- multinomreg_wf_prediction %>% 
+  conf_mat(truth = renal_calculi_risk, estimate = .pred_class) %>% 
+  autoplot(type = "heatmap")
+
+# ROC Curve (multinomial, selected predictors)
+multinomreg_roc <- multinomreg_wf_prediction %>% 
+  roc_curve(renal_calculi_risk, .pred_high, .pred_moderate, .pred_low) %>% 
+  autoplot()
+```
+
+
+#MODELS COMPARISON _ Random forrest vs Multinomial Logistic Regression (with selection)
+
+```{r}
+
+# predictions of the random forest on the test set
+rf_prediction <- final_rf_fit %>% collect_predictions()
+
+# Evaluate the differences (metrics) between the models
+compare_metrics <- bind_rows(
+  bind_cols(
+    multinomreg_wf_prediction %>%
+      metrics(truth = renal_calculi_risk, estimate = .pred_class) %>%
+      select(.metric, .estimate),
+    model = "multinomial_logreg_selected"
+  ),
+  bind_cols(
+    rf_prediction %>%
+      metrics(truth = renal_calculi_risk, estimate = .pred_class) %>%
+      select(.metric, .estimate),
+    model = "rf_class"
+  )
+) %>%
+  pivot_wider(
+    names_from = .metric,
+    values_from = .estimate
+  )
+
+
+# Compare confusion matrices
+plot_grid(multinomreg_conf_mat, rf_conf_mat,
+          labels = c('Multinomial Logistic Regression', 'Random Forest'),
+          label_size = 12, ncol = 2, align = 'v')
+
+# Compare ROC curves
+plot_grid(multinomreg_roc, rf_roc,
+          labels = c('Multinomial Logistic Regression', 'Random Forest'),
+          label_size = 12, ncol = 2, align = 'v')
+```
+Heatmaps show the same results as before, The multinomial logistic regression (applied on important ranked variables)and the random forest differed only in how they misassigned the low-risk participants (high or moderate versus high only), while they both correctly predicted all the high risk individuals, and predicted 6 from 7 individuals with moderate risk.
+
+
+ROC curve show that the both models discriminated the moderate class best and the high class well.  But the discrimination of the low class was poor.
+
+
+# Model Comparison :  Multinomial Logistic Regression /(without selection) vs Multinomial Logistic Regression (with selection)
+
+```{r}
+
+
+# Evaluate the differences (metrics) between the old model (all predictors) and the new one (selected predictors)
+compare_metrics <- bind_rows(
+  bind_cols(
+    logreg_wf_prediction %>%
+      metrics(truth = renal_calculi_risk, estimate = .pred_class) %>%
+      select(.metric, .estimate),
+    model = "multinomial_logreg_all"
+  ),
+  bind_cols(
+    multinomreg_wf_prediction %>%
+      metrics(truth = renal_calculi_risk, estimate = .pred_class) %>%
+      select(.metric, .estimate),
+    model = "multinomial_logreg_selected"
+  )
+) %>%
+  pivot_wider(
+    names_from = .metric,
+    values_from = .estimate
+  )
+
+
+# Compare confusion matrices
+plot_grid(logreg_conf_mat, multinomreg_conf_mat,
+          labels = c('All predictors', 'Selected predictors'),
+          label_size = 12, ncol = 2, align = 'v')
+
+# Compare ROC curves
+plot_grid(logreg_roc, multinomreg_roc,
+          labels = c('All predictors', 'Selected predictors'),
+          label_size = 12, ncol = 2, align = 'v')
+```
+ROC curve show that both models discriminated the moderate class best and the high class well  But the discrimination of the low class was poor.
+
+
+The heatmap did'nt change after selecting only the important variables.
+
+The multinomial logistic regression using all predictors and the random forest, and  the multinomial logistic regression using only the most important predictors,had same performance (accuracy 0.84,had same kappa 0.67) and identical confusion matrices, misclassifying the same number of participants in low and moderate classes. This might indicate that a small number of variables carry most of the predictive information, besides that the remaining errors are concentrated in the low-risk class, which contains too few individuals (n = 6) to be learned by the model.
+
+All models agreed on the classification of nearly every test participant: high-risk participants were identified without error (15/15), moderate-risk participants were identified in 6 of 7 cases, and none of the three low-risk participants was identified. The models never predicted the low-risk class.
+
+#Statistical Inferance:
+
+I want to check if there is an assocation between the important categorical variables and the renal calculi risk.
+
+##FISHER's exact test
+
+The question that this statistical test asks: Is there a statistically significant association between a categorical predictor variable and a categorical outcome variable?
+
+
+
+```{r}
+#Is there a statistically significant association between exercise_level and renal stone risk class 
+fisher = fisher.test(table(analysis_data$renal_calculi_risk, data$exercise_level))
+fisher
+tidy(fisher)
+```
+Null hypothesis: THere is no association between exercise_level and renal stone risk class.
+The test shows that p value smaller than 0.05, then I reject the null hypothesis.
+Fisher’s exact test showed a significant association between exercise_level and renal stone risk class 
+
+```{r}
+# Is there a statistically significant association betweenn rs1800795 and renal stone risk class 
+
+fisher = fisher.test(table(analysis_data$renal_calculi_risk, data$rs1800795))
+fisher
+tidy(fisher)
+```
+Null hypothesis: There is no association between  rs1800795 and renal stone risk class.
+
+The test shows that p value greater than 0.05, then I accept the null hypothesis.
+
+Fisher’s exact test did not show association between  rs1800795 and renal stone risk class 
+
+```{r}
+# Is there a statistically significant association between  between gender and renal stone risk class
+
+fisher = fisher.test(table(analysis_data$renal_calculi_risk, data$gender))
+fisher
+tidy(fisher)
+```
+Null hypothesis: There is no association between gender  and renal stone risk class.
+
+The test shows that p value smaller than 0.05, then I reject the null hypothesis
+
+Fisher’s exact test showed a significant  association between gender and renal stone risk class 
+
+#Conclusion
+
+In this analysis gender and exercise level appeared as variables strongly associated with the renal calculi risk, in this analysis because Fisher's exact test  showed  there significant association with the outcome, besides they where ranked as important predictors by Random forest.
+
+
+Classification models based on the studied measurements in this anlysis, predicted moderate and high risk with a high accuracy, but none of the low-risk participants was identified. Given the small sample (25 test participants), the results are exploratory and describe associations, not causes.
+
+#Biological Discusion:
+
+Biological and epidemiological literature provides information about the associations observed in this analysis. For gender, a systematic review reports that “the disparity in kidney stone disease between genders is closing”, and a review of sex differences identifies “sex hormones, genetics, and disorders in acid-base handling and urine pH” as possible contributors. For physical activity, the evidence is mixed. A UK Biobank study concluded that “Physical activity was negatively associated with the risk of KSD” , but an analysis of three US cohorts found that, after adjustment, “there was no significant association between PA and risk of kidney stones”
+
+
+#Referances
+
+https://pubmed.ncbi.nlm.nih.gov/37565942/
+
+https://pubmed.ncbi.nlm.nih.gov/34622358/
+
+https://pubmed.ncbi.nlm.nih.gov/35718369/
+
+https://pubmed.ncbi.nlm.nih.gov/38754804/
+
+https://pmc.ncbi.nlm.nih.gov/articles/PMC4378568/
+
+
+
+
