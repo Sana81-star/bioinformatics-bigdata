@@ -1,0 +1,592 @@
+---
+title: Exploring Innate Immunity Profiles Through PCA, Clustering and Statistical
+  Inference
+author: "Sana Dheini"
+date: "2026-09-23"
+output: html_document
+---
+
+
+This report analyses a community immunology dataset to investigate whether recognisable innate immune activation subgroups exist. I began with exploratory pairs plots (ggpairs), which revealed a block of variables (sodium, weight, GlycA, triglycerides, albumin, exercise_level, neutrophils, lymphocytes) correlated at 1 with each other, meaning they carried duplicate rather than independent information; only monocytes was used as their representative, chosen for its role in the study's definition of innate immune activation.I ran principal component analysis (PCA) to evaluate if the variation in the dataset could be summarised by a smaller number of components, but found variance was spread thinly across many components with no clear dominant axis, so I did not use PCA for dimensionality reduction or as a feature engenearing step.I used K means clustering because the data is not labeled. Then I did the inferance using statistical tests. 
+
+
+
+work flow:
+
+
+1. EDA: Exploratory Data Analysis
+a. Variable selection: using ggpairs to identify and exclude strongly correlated variables
+b. Encoding categorical variables
+c. Checking near-zero correlation variables
+
+2. Model
+a. PCA: checking whether variance concentrates in a small number of components
+b. Clustering
+   i. K-means: tuning the number of clusters using the WSS/TSS ratio
+   ii. Hierarchical clustering: fit for comparison against k-means 
+   
+3. Statistical testing
+
+a. ANOVA for monocytes, lymphocytes, neutrophils, IL6, TNFa against cluster membership
+b. Correlation tests for monocytes against IL6 and TNFa
+
+. Interpretation and conclusion
+a. Characterising the three clusters based on mean levels of monocytes, IL6, TNFa, and lipase
+b. Relating findings back to the study's aim of identifying innate immune activation subgroups
+
+
+```{r}
+setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE
+)
+```
+```
+
+
+
+```{r}
+
+library(readr)        # reading in your TSV
+library(dplyr)        # data wrangling (select, filter, etc.)
+library(ggplot2)       # plotting distributions
+library(GGally)
+library(tidyverse)
+library(tidymodels)
+library(tidyclust)
+
+
+```
+
+
+```{r}
+#| labeled: load-libraries
+data <- read_tsv("innate_immune_phenotyping_in_a_community_immunology_cohort.tsv")
+```
+
+```{r}
+data
+```
+
+As there's no outcome variable, an unsupervised approach makes sense here.
+
+#EDA: Exploratory Data Analysis
+
+##Variable selection: using ggpairs to identify and exclude strongly correlated variables
+
+```{r}
+
+
+ggpairs(data, columns = 1:7)
+ggpairs(data, columns = 8:13)
+ggpairs(data, columns = 14:20)
+
+
+
+
+```
+I used ggpairs so explore the distribution of the variables and to at a look if they show a significant strong correlation.Then I selected the variables that seem to have correlation with some other variables to see them all against each others.
+
+```{r}
+ggpairs(data %>% select(monocytes, neutrophils, GlycA, sodium, weight, 
+                          albumin, triglycerides, lymphocytes))
+```
+
+This was usfull because I can see that monocytes, sodium,lymphocytes, GlycA, neutrophils, albumin, triglycerides,and weight are strongly correlated with each other. Which indicate that these variables are not statistically independent: each one carries exactly the same information as the others. Including several of them together in PCA or clustering does not add new information, giving it more weight in the analysis than it should have compared to variables that carry independent information such as IL6 or TNF. For this reason, I should choose 1 representative variable from those strongly correlated with each other, and wxclude the rest.
+
+To choose which one to keep, I used the study's own definition of innate immune activation, which specifies "myeloid cell proportions and circulating cytokines." Of the eight redundant variables, only monocytes and neutrophils are myeloid cell types; the rest (sodium, weight, GlycA, albumin, triglycerides, exercise_level) are outside this definition.
+
+I chose to keep monocytes specifically, because monocytes are a primary cellular source of IL-6 and TNF-α, the two cytokines retained in this analysis . Keeping monocytes therefore preserves a variable that is both mentioned in the study's definition of innate immune activation and linked to the other retained variables (IL6 and TNF alpha).
+ 
+
+
+##Encoding Categorical Variables
+
+I checked NCBI dbSNP to identify the reference genotype (GG) and assigned it to zero, heterogeneous to 1 while alternative (AA) with 2
+
+```{r}
+data_encoded = data %>% 
+  mutate(
+    rs1801133 = case_when(
+    rs1801133 == "G/G" ~ 0,
+    rs1801133 == "G/A" ~ 1,
+    rs1801133 == "A/A" ~ 2,
+    TRUE ~ NA
+  ),
+  
+  exercise_level = case_when(
+    exercise_level == "low" ~ 0,
+    exercise_level == "moderate" ~ 1,
+    exercise_level == "high" ~2,
+    TRUE ~ NA
+  )
+)
+      
+
+
+```
+
+
+
+I in-coded genotypes as allele dosage (0/1/2 copies of the A allele: G/G→0, G/A→1, A/A→2), and exercise_level as an ordinal scale (low→0, moderate→1, high→2), since both have a numeric order. Diet has no such order, so instead of forcing it into a single number, I used `step_dummy(diet)` to dummy encode it into separate 0/1 indicator columns within the recipe, alongside `step_normalize()` to scale the numeric variables before clustering.
+
+#PCA
+
+
+```{r}
+### I excluded the perfectly correlated variables
+###  keeping monocytes as their representative
+### this dataset will be used for both PCA and k-means
+
+analysis_data <- data_encoded %>% 
+  select(-c(neutrophils, GlycA, sodium, weight, albumin, 
+            triglycerides, lymphocytes))
+
+
+```
+I first converted the categorical diet variable into dummy variables and then normalised the numeric variables by centring them around a mean of 0 and scaling them to a standard deviation of 1. I then performed PCA and extracted the first 10 principal components. Finally, I calculated the percentage and cumulative percentage of variance explained by each component.
+```{r}
+### PCA recipe
+
+num_pcs = 10
+
+pca_recipe <- recipe(~., data = analysis_data) %>% 
+  step_dummy(diet) %>% 
+  step_normalize(all_numeric()) %>% 
+  step_pca(all_numeric(), num_comp = num_pcs)
+
+pca_estimates <- prep(
+  pca_recipe,
+  training = analysis_data
+)
+
+pca_data <- bake(
+  pca_estimates,
+  analysis_data
+  )
+```
+
+```{r}
+### variance explained by each component
+
+pca_variance <- pca_estimates %>% 
+  tidy(number = 3, type = "variance") %>% 
+  filter(component <= num_pcs)
+
+pca_variance %>% 
+  filter(terms == "percent variance") %>% 
+  select(component, value) %>% 
+  mutate(value = round(value, 2))
+
+pca_variance %>% 
+  filter(terms == "cumulative percent variance") %>% 
+  select(component, value) %>% 
+  mutate(value = round(value, 2))
+```
+
+Looking at the variance explained, PCA doesn't really help reduce dimensionality here: PC1 and PC2 captures ~25% as cumulative variance. Since the variance is spread out fairly evenly rather than concentrated in a few components,I decided to run k-means directly on the full normalised and encoded dataset, without applying a PCA transformation. 
+
+
+
+#K-means Clustering
+
+
+K-means Clustering partitions the data into a fixed number of groups by assigning each point to the nearest of k cluster centres, then repeatedly updating those centres based on the average of the points assigned to them, until the assignments stop changing. The workflow followed these steps: build a recipe to normalise the variables, tune the number of clusters using the WSS/TSS ratio across k=1 to 10, select k=3 based on where the ratios improvement levels off most sharply.
+
+
+```{r}
+# tuning on the num_cluster parameter
+
+# tuning on the num_cluster parameter, using the same variable set
+# (redundant block excluded, monocytes kept) built for the PCA check
+
+hc_recipe <- recipe(~., data = analysis_data) %>% 
+  step_dummy(diet) %>% 
+  step_normalize(all_numeric_predictors())
+
+k_means_model_tuning <- k_means(
+  num_clusters = tune()
+) %>% 
+  set_engine("stats") %>% 
+  set_mode("partition")
+
+```
+
+```{r}
+ 
+#I chose to use an interval between 1 and 10.
+#I set `levels = 10` so every number of clusters from 1 to 10 gets tested, not just a few spaced-out ones. Earlier, testing only 5 values skipped over points and made the real elbow harder to see.
+
+k_means_tune_clusters = grid_regular(
+  num_clusters(range = c(1L,10L)),
+  levels = 10
+)
+```
+
+```{r}
+k_means_tune_clusters
+```
+
+```{r}
+ #I creayed  a recipe
+#emcoded exercise level 
+#normalised the data, given the wide range of values among the different predictors
+
+k_means_model_tuning_recipe <- recipe(~., data = analysis_data) %>% 
+  step_dummy(diet) %>% 
+  step_normalize(all_numeric_predictors())
+```
+
+```{r}
+#With this recipe in, I can build the workflow
+
+k_means_model_tuning_wf = workflow() %>% 
+  add_model(k_means_model_tuning) %>% 
+  add_recipe(k_means_model_tuning_recipe)
+```
+
+```{r}
+# I createD the combinations of cross-fold validation for the tuning. (in this case we can do it on the whole dataset)
+
+data_encoded_folds = vfold_cv(analysis_data)
+```
+
+```{r}
+# I USED a function that's specific for tuning a clustering model, which is called tune_cluster
+
+data_k_means_tune_fit <- tune_cluster(
+  k_means_model_tuning_wf,
+  resamples = data_encoded_folds,
+  grid = k_means_tune_clusters,
+  control = control_grid(save_pred = TRUE, extract = identity),
+  metrics = cluster_metric_set(sse_within_total, sse_total, sse_ratio)
+)
+```
+
+```{r}
+#collect the metrics
+
+data_k_means_metrics <- data_k_means_tune_fit %>% collect_metrics()
+```
+
+```{r}
+#plot the metrics as a function of the number of clusters in the k-means algorithm:
+
+data_k_means_metrics %>%
+  filter(.metric == "sse_ratio") %>%
+  ggplot(aes(x = num_clusters, y = mean)) +
+  geom_point() +
+  geom_line() +
+  theme_minimal() +
+  ylab("mean WSS/TSS ratio, over 10 folds") +
+  xlab("Number of clusters") +
+  scale_x_continuous(breaks = 1:10)
+```
+
+WSS/TSS ratio plot, the ratio drops sharply from 1.0 to ~0.88 between k = 1 and k = 3 meaning going from 1 to 3 clusters clearly reduces within-cluster variation relative to total variation, points within each cluster become much more similar to each other. From k = 3 onward, the ratio only decreases graduallymeaning additional clusters keep splitting the data into smaller groups without meaningfully tightening them further.So I chose k=3
+
+
+
+
+```{r}
+#print the parameters and setup a new model 
+k_means_model_selected <- k_means(
+  num_clusters = 3
+) %>% 
+  set_engine("stats") %>% 
+  set_mode("partition")
+```
+
+```{r}
+# build a new workflow 
+k_means_model_selected_wf = workflow() %>% 
+  add_model(k_means_model_selected) %>% 
+  add_recipe(k_means_model_tuning_recipe)
+```
+
+```{r}
+#fit the data
+k_means_model_selected_fit = k_means_model_selected_wf %>% 
+  fit(analysis_data)
+```
+
+
+```{r}
+kmeans_bestfit_sse = k_means_model_selected_fit %>%
+  sse_ratio()
+```
+
+```{r}
+clustered_data = k_means_model_selected_fit %>%
+  augment(analysis_data)
+```
+
+```{r}
+#combine the predictions with the original dataset
+
+clustered_data = k_means_model_selected_fit %>%
+  augment(analysis_data)
+```
+
+
+
+
+```{r}
+#visually inspect the clustering on the original dataset visualisation:
+ggpairs(clustered_data, columns = 1:7, aes(colour = .pred_cluster))
+
+ggpairs(clustered_data, columns = 8:14, aes(colour = .pred_cluster))
+
+
+```
+
+
+
+The pairs plots  show how RCC, chloride, AST, HDL, MCHC and lipase show near-zero correlations with clusters. IL6 and TNFa show strong correlation with the monocytes in the clusters.,
+
+With k=3, the k-means clustering on the analysis dataset gave a WSS/TSS ratio of approximately 0.8 meaning about 80% of the total variance remains within clusters, with only 20% explained by cluster membership. This is a weak result, indicating the three clusters are not well separated on this variable set, likely because several included variables (RCC, chloride, AST, HDL, MCHC) show little to no relationship to the underlying cluster structure and dilute the separation achieved by the variables that do carry real signal (ex:monocytes, IL6, TNFa).
+
+
+
+#Inferance based on K means clustering:
+
+
+#Correlation testing
+
+
+The study defines innate immune activation as reflected jointly in "myeloid cell proportions and circulating cytokines," So I test whether monocytes actually correlates with IL6 and TNFa, and whether these variables move together across the clusters
+
+
+```{r}
+## monocytes vs IL6
+
+## observed correlation
+
+monocytes_il6_observed <- data_encoded %>% 
+  specify(monocytes ~ IL6) %>%
+  calculate(stat = "correlation")
+
+## null distribution via permutation
+## permute reshuffles one variable relative to the other to
+## build the null distribution under independence.
+
+monocytes_il6_null <- data_encoded %>% 
+  specify(monocytes ~ IL6) %>%
+  hypothesize(null = "independence") %>%
+  generate(reps = 1000, type = "permute") %>%
+  calculate(stat = "correlation")
+
+## visualise observed vs null
+
+visualize(monocytes_il6_null) +
+  shade_p_value(obs_stat = monocytes_il6_observed, direction = "two-sided")
+
+## p-value
+
+monocytes_il6_pval <- monocytes_il6_null %>%
+  get_p_value(obs_stat = monocytes_il6_observed, direction = "two-sided")
+
+monocytes_il6_pval
+
+## correlation coefficient
+
+monocytes_il6_observed
+```
+
+```{r}
+## monocytes vs TNFa — same steps
+
+monocytes_tnfa_observed <- data_encoded %>% 
+  specify(monocytes ~ TNFa) %>%
+  calculate(stat = "correlation")
+
+monocytes_tnfa_null <- data_encoded %>% 
+  specify(monocytes ~ TNFa) %>%
+  hypothesize(null = "independence") %>%
+  generate(reps = 1000, type = "permute") %>%
+  calculate(stat = "correlation")
+
+visualize(monocytes_tnfa_null) +
+  shade_p_value(obs_stat = monocytes_tnfa_observed, direction = "two-sided")
+
+monocytes_tnfa_pval <- monocytes_tnfa_null %>%
+  get_p_value(obs_stat = monocytes_tnfa_observed, direction = "two-sided")
+
+monocytes_tnfa_pval
+
+monocytes_tnfa_observed
+```
+Monocytes correlates strongly with IL6 (r = 0.7) and moderately with TNFa (r = 0.5), both with p around 0. This supports the study's definition of innate immune activation as myeloid cell proportions moving together with circulating cytokines|monocytes and the two cytokines behave as a linked signal rather than independent measurements.
+
+#ANOVA :
+
+Since monocytes, IL6, and TNFa are the variables the study defines as constituting innate immune activation, I tested whether their mean levels actually differ across the clusters I found. Correlation alone doesn't confirm the clusters themselves represent meaningfully different activation levels. ANOVA answers that directly: it tests whether the mean value of each variable differs across the three clusters by more than random variation would explain.
+
+All variables are numeric and .pred_cluster is categorical with three levels, so ANOVA is appropriate throughout. 
+the null hypothesis is that the mean value of the variable( ex:monocytes) is the same across all clusters .
+Alternative hypothesis: at least one cluster's mean differs from the others.
+
+```{r}
+#Monocytes
+
+
+## observed F statistic
+
+mono_groups_observed = clustered_data %>%
+  specify(formula = monocytes ~ .pred_cluster ) %>%
+  hypothesise(null = "independence") %>%
+  calculate(stat = "F")
+
+## null distribution generated by permutation
+## permute reshuffles cluster labels across individuals to
+## build the null distribution under the null hypothesis of
+## no difference in means across clusters.
+
+mono_groups_null_empirical = clustered_data %>%
+  specify(formula = monocytes ~ .pred_cluster ) %>%
+  hypothesise(null = "independence") %>%
+  generate(reps = 1000, type = "permute") %>%
+  calculate(stat = "F")
+
+
+## visualise the null distribution against the observed statistic
+
+mono_groups_null_empirical %>%
+  visualise()+
+  shade_p_value(
+    obs_stat = mono_groups_observed,
+    direction = "greater"
+  )
+
+
+## p-value from the permutation-based null distribution
+
+p_value_mono_groups <- mono_groups_null_empirical %>%
+  get_p_value(obs_stat = mono_groups_observed,
+              direction = "greater")
+
+p_value_mono_groups
+
+
+## compare against the theoretical F distribution as a check
+
+mono_groups_null_theoretical <- clustered_data %>%
+  specify(formula = monocytes ~ .pred_cluster ) %>%
+  assume(distribution = "F")
+
+visualize(mono_groups_null_theoretical) +
+  shade_p_value(mono_groups_observed,
+                direction = "greater")
+
+```
+
+
+
+```{r}
+#IL-6
+
+## observed F statistic
+
+IL6_groups_observed = clustered_data %>%
+  specify(formula = IL6 ~ .pred_cluster ) %>%
+  hypothesise(null = "independence") %>%
+  calculate(stat = "F")
+
+## null distribution generated by permutation
+
+IL6_groups_null_empirical = clustered_data %>%
+  specify(formula = IL6 ~ .pred_cluster ) %>%
+  hypothesise(null = "independence") %>%
+  generate(reps = 1000, type = "permute") %>%
+  calculate(stat = "F")
+
+
+## visualise the null distribution against the observed statistic
+
+IL6_groups_null_empirical %>%
+  visualise()+
+  shade_p_value(
+    obs_stat = IL6_groups_observed,
+    direction = "greater"
+  )
+
+
+## p-value from the permutation-based null distribution
+
+p_value_IL6_groups <- IL6_groups_null_empirical %>%
+  get_p_value(obs_stat = IL6_groups_observed,
+              direction = "greater")
+
+p_value_IL6_groups
+
+
+## compare against the theoretical F distribution as a check
+
+mono_groups_null_theoretical <- clustered_data %>%
+  specify(formula = monocytes ~ .pred_cluster ) %>%
+  assume(distribution = "F")
+
+visualize(mono_groups_null_theoretical) +
+  shade_p_value(mono_groups_observed,
+                direction = "greater")
+```
+
+
+```{r}
+## TNFa
+
+
+tnfa_groups_observed = clustered_data %>%
+  specify(formula = TNFa ~ .pred_cluster ) %>%
+  hypothesise(null = "independence") %>%
+  calculate(stat = "F")
+
+tnfa_groups_null_empirical = clustered_data %>%
+  specify(formula = TNFa ~ .pred_cluster ) %>%
+  hypothesise(null = "independence") %>%
+  generate(reps = 1000, type = "permute") %>%
+  calculate(stat = "F")
+
+tnfa_groups_null_empirical %>%
+  visualise()+
+  shade_p_value(obs_stat = tnfa_groups_observed, direction = "greater")
+
+p_value_tnfa_groups <- tnfa_groups_null_empirical %>%
+  get_p_value(obs_stat = tnfa_groups_observed, direction = "greater")
+
+
+```
+
+All three variables showed extremely large F-statistics with p-values near zero, rejecting the null hypothesis in every case. A large F-statistic means the differences between cluster means dominate the variation within each cluster, so higher values indicate sharper separation.Monocytes had the largest F-statistic, followed by IL6, then TNFa meaning monocytes separates the clusters most sharply.
+
+
+```{r}
+clustered_data %>%
+  group_by(.pred_cluster) %>%
+  summarise(
+    mean_monocytes = mean(monocytes),
+    mean_IL6 = mean(IL6),
+    mean_TNFa = mean(TNFa)
+  )
+```
+
+
+
+The three clusters show a consistent ranking across every marker tested: Cluster2 has the highest mean values for monocytes IL6, TNFa. Cluster1 has intermediate values.Cluster3 has the lowest values for all six. This ordering is consistent with a low-grade systemic inflammation pattern: Cluster_2 shows elevated levels across both themonocytes, and the cytokines,consistent with monocyte activation driving both cytokine release and increased white cell counts. Cluster3 shows the lowest values across the same markers, consistent with a lower inflammatory state.
+
+This finding is directly relevant to the study's aim of identifying innate immune activation subgroups in a community population, since IL-6 and TNF-α elevation together with increased monocyte counts is a recognised marker of innate immune activation.
+
+
+
+
+#Conclusion
+
+
+Overall, the three profiles suggest that innate immune activity varies across individuals in the community cohort. The profiles may represent a spectrum of inflammatory state, from relatively low activation in Cluster 3 to higher activation in Cluster 2, with Cluster 1 falling between them. This supports the use of combined cellular and cytokine measures to identify meaningful innate immune phenotypes in a community population. However, these profiles describe associations at a single time point and do not establish the causes of the observed differences.
+
+
+Citation:
+
+Verhoeven et al., 2017, Genes & Immunity — https://pubmed.ncbi.nlm.nih.gov/28794503/
